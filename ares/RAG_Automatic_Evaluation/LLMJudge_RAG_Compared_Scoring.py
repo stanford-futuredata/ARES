@@ -765,7 +765,7 @@ def evaluate_model(params: dict) -> tuple:
             except KeyError:
                 sys.exit("Both 'Query' and 'Question' keys are missing for the given row in few shot dataset.")
 
-        failed_extraction_count = 0
+        failed_extraction_count = {'failed': 0}
         
         if "Context_Relevance_Label" == label_column:
             if azure_openai_config:
@@ -817,7 +817,16 @@ def evaluate_model(params: dict) -> tuple:
                     answer_relevance_system_prompt, clean_query(x[query_id]), x["Document"], x["Answer"], llm_judge, query_id, debug_mode, request_delay, failed_extraction_count, few_shot_examples), axis=1)
 
         total_predictions = test_set[label_column.replace("_Label", "_Prediction")].to_numpy()
-        total_references = test_set[label_column].to_numpy()
+        total_references = test_set[label_column].to_numpy() if label_column in test_set else np.array([])
+        # Keep predictions aligned with the input rows, even if a judge abstains.
+        results = None
+        if total_references.size:
+            valid = pd.notna(total_references) & pd.notna(total_predictions)
+            if valid.any():
+                results = metric.compute(
+                    references=total_references[valid], predictions=total_predictions[valid]
+                )
+        return total_predictions, total_references, results, metric
     
     
     if total_references.nelement() > 0: 
@@ -934,7 +943,7 @@ def apply_labeling_functions(
     host_url: str, 
     debug_mode: bool, 
     request_delay: int, 
-    failed_extraction_count: int, 
+    failed_extraction_count: dict,
     few_shot_examples: pd.DataFrame, 
     machine_label_prompt: str, 
     label_column: str,
@@ -952,7 +961,7 @@ def apply_labeling_functions(
     - host_url (str): The host URL for the model.
     - debug_mode (bool): Flag indicating whether to run in debug mode.
     - request_delay (int): The delay between requests.
-    - failed_extraction_count (int): The count of failed extractions.
+    - failed_extraction_count (dict): The count of failed extractions.
     - few_shot_examples (pd.DataFrame): The DataFrame containing few-shot examples.
     - machine_label_prompt (str): The prompt used for machine labeling.
     - label_column (str): The column to store the labels.
@@ -998,9 +1007,9 @@ def apply_labeling_functions(
                     query_id, debug_mode, request_delay, failed_extraction_count, few_shot_examples
                 )
 
-        if context_relevance_score == 0 and label_column in ["Answer_Relevance_Label", "Answer_Faithfulness_Label"]:
-            answer_relevance_score = 0
-            answer_faithfulness_score = 0
+        if (label_column == "Context_Relevance_Label"
+                or pd.isna(context_relevance_score) or context_relevance_score == 0):
+            machine_labels.at[index, label_column] = context_relevance_score
         else:
             if label_column == "Answer_Relevance_Label":
                 if azure_openai_config:
@@ -1064,8 +1073,6 @@ def apply_labeling_functions(
                     )
                 machine_labels.at[index, label_column] = answer_faithfulness_score
 
-        if label_column == "Context_Relevance_Label":
-            machine_labels.at[index, label_column] = context_relevance_score
         
 def generate_machine_labels(
     machine_label_path: str, 
@@ -1160,7 +1167,7 @@ def post_process_predictions(params: dict):
     if machine_label_path != "None" and machine_label_llm_model != "None":
         generate_machine_labels(machine_label_path, unlabeled_eval_set, machine_label_prompt, machine_label_llm_model, vllm, host_url, debug_mode, request_delay, label_column, few_shot_examples, azure_openai_config)
         Y_labeled_dataset = pd.read_csv(machine_label_path, sep='\t')
-        Y_labeled_dataset = Y_labeled_dataset.head(500)
+        Y_labeled_dataset = Y_labeled_dataset.dropna(subset=[label_column]).head(500)
     else:
         Y_labeled_dataset = pd.read_csv(gold_label_path, sep="\t")
         Y_labeled_dataset = Y_labeled_dataset[Y_labeled_dataset[label_column].notna()].head(300)
@@ -1220,13 +1227,13 @@ def evaluate_and_scoring_data(params: dict):
     
     failed_extraction_count = {'failed': 0}  # Reset failed extraction count
 
-    from sentence_transformers import SentenceTransformer
-    from transformers import AutoTokenizer
-    from ares.LLM_as_a_Judge_Adaptation.Late_Chunking_Classifier import CustomClassifier, get_late_chunked_embeddings, get_query_embedding
-
     if checkpoint:
         model.eval()
         if use_late_chunking:
+            from sentence_transformers import SentenceTransformer
+            from transformers import AutoTokenizer
+            from ares.LLM_as_a_Judge_Adaptation.Late_Chunking_Classifier import CustomClassifier, get_late_chunked_embeddings, get_query_embedding
+
             # Load embedding model and tokenizer
             embedding_model_name = "jinaai/jina-embeddings-v2-base-en"
             embedding_model = SentenceTransformer(embedding_model_name, device=device, trust_remote_code=True)
@@ -1402,11 +1409,16 @@ def evaluate_and_scoring_data(params: dict):
             Y_labeled_predictions_np = np.array(Y_labeled_predictions)
             Y_labeled_dataset[prediction_column] = Y_labeled_predictions_np.tolist()
 
-    # Convert predictions and labels to integer type
-    Y_labeled = Y_labeled_dataset[label_column].values.astype(int)
-    Yhat_labeled = Y_labeled_dataset[prediction_column].values.astype(int)
-    Yhat_unlabeled = Yhat_unlabeled_dataset[prediction_column].values.astype(int)
-    
+    # Filter paired calibration rows together. Preserve the original prediction
+    # table so its TSV still identifies every missing verdict.
+    labeled = Y_labeled_dataset.dropna(subset=[label_column, prediction_column])
+    unlabeled = Yhat_unlabeled_dataset.dropna(subset=[prediction_column])
+    if labeled.empty or unlabeled.empty:
+        raise ValueError("PPI requires valid labeled and unlabeled predictions")
+    Y_labeled = labeled[label_column].values.astype(int)
+    Yhat_labeled = labeled[prediction_column].values.astype(int)
+    Yhat_unlabeled = unlabeled[prediction_column].values.astype(int)
+
     # Debugging: Print a sample of the ground truth and predictions
     print("Sample Ground Truth Labels:", Y_labeled[:10])
     print("Sample LLM Judge Predictions:", Yhat_labeled[:10])
@@ -1425,14 +1437,14 @@ def evaluate_and_scoring_data(params: dict):
     
     # Update metrics lists
     LLM_judge_ratio_predictions.append(avg_ci.mean())
-    validation_set_lengths.append(len(test_set))
+    validation_set_lengths.append(len(unlabeled))
     ppi_confidence_intervals.append([round(value, 3) for value in avg_ci])
     accuracy_scores.append(round(accuracy, 3) if accuracy is not None else None)
     
     # Compute Ground Truth Performance
     ground_truth_available = False
-    if label_column in Yhat_unlabeled_dataset.columns and not Yhat_unlabeled_dataset[label_column].isnull().all():
-        ground_truth_performance = round(Yhat_unlabeled_dataset[label_column].tolist().count(1) / len(Yhat_unlabeled_dataset), 3)
+    if label_column in unlabeled.columns and not unlabeled[label_column].isnull().all():
+        ground_truth_performance = round(unlabeled[label_column].tolist().count(1) / len(unlabeled), 3)
         validation_set_ratios.append(ground_truth_performance)
         ground_truth_available = True
     else:

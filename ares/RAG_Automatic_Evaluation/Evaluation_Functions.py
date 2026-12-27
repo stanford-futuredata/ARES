@@ -7,7 +7,7 @@ import re
 import sys
 import time
 import warnings
-from typing import Dict
+from typing import Dict, Optional
 
 import anthropic
 import numpy as np
@@ -54,12 +54,35 @@ def calculate_accuracy(predictions, ground_truth) -> float:
     accuracy = round(correct_count * 100 / total_count, 2)
     return accuracy
 
+
+_VERDICT = re.compile(r"\[\s*(yes|no)\s*\]", re.IGNORECASE)
+
+
+def _missing_score(failed_extraction_count):
+    if failed_extraction_count is not None:
+        failed_extraction_count["failed"] = failed_extraction_count.get("failed", 0) + 1
+    return np.nan
+
+
+def _parse_score(response, failed_extraction_count, debug_mode):
+    """Keep missing or contradictory verdicts distinct from an explicit No."""
+    if not isinstance(response, str):
+        return _missing_score(failed_extraction_count)
+    labels = {label.lower() for label in _VERDICT.findall(response)}
+    if len(labels) != 1:
+        return _missing_score(failed_extraction_count)
+    score = int("yes" in labels)
+    if debug_mode:
+        print(f"Returned label {score}")
+    return score
+
+
 def few_shot_context_relevance_scoring(
     system_prompt: str, query: str, document: str, gpt_model: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of a query given a document using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -78,7 +101,7 @@ def few_shot_context_relevance_scoring(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating context relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -127,35 +150,21 @@ def few_shot_context_relevance_scoring(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_faithfulness_scoring(
     system_prompt: str, query: str, document: str, answer: str, gpt_model: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the faithfulness of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -174,7 +183,7 @@ def few_shot_answer_faithfulness_scoring(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer faithfulness 1 if the answer is faithful, 0 otherwise.
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -224,35 +233,21 @@ def few_shot_answer_faithfulness_scoring(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_relevance_scoring(
     system_prompt: str, query: str, document: str, answer: str, gpt_model: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -271,7 +266,7 @@ def few_shot_answer_relevance_scoring(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -321,35 +316,21 @@ def few_shot_answer_relevance_scoring(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
             
 def few_shot_context_relevance_scoring_azure(
     system_prompt: str, query: str, document: str, azure_openai_config: dict, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of a query given a document using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -368,7 +349,7 @@ def few_shot_context_relevance_scoring_azure(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating context relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -426,35 +407,21 @@ def few_shot_context_relevance_scoring_azure(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
             
 def few_shot_answer_faithfulness_scoring_azure(
     system_prompt: str, query: str, document: str, answer: str, azure_openai_config: dict, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the faithfulness of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -473,7 +440,7 @@ def few_shot_answer_faithfulness_scoring_azure(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer faithfulness 1 if the answer is faithful, 0 otherwise.
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -532,35 +499,21 @@ def few_shot_answer_faithfulness_scoring_azure(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_relevance_scoring_azure(
     system_prompt: str, query: str, document: str, answer: str, azure_openai_config: dict, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -579,7 +532,7 @@ def few_shot_answer_relevance_scoring_azure(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -638,35 +591,21 @@ def few_shot_answer_relevance_scoring_azure(
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_context_relevance_scoring_togetherai(
     system_prompt: str, query: str, document: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of a query given a document using few-shot examples with a specified model from TogetherAI.
     This function constructs a user prompt with optional few-shot examples and the current query and document.
@@ -684,7 +623,7 @@ def few_shot_context_relevance_scoring_togetherai(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating context relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -730,40 +669,26 @@ def few_shot_context_relevance_scoring_togetherai(
             )
 
             responses = [chunk.choices[0].delta.content for chunk in chat_completion]
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
 
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-            
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_faithfulness_scoring_togetherai(
     system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the faithfulness of an answer given a document using few-shot examples with a specified model from TogetherAI.
     This function constructs a user prompt with optional few-shot examples and the current query, document, and answer.
@@ -782,7 +707,7 @@ def few_shot_answer_faithfulness_scoring_togetherai(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer faithfulness (1 for faithful, 0 for not faithful).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -833,40 +758,26 @@ def few_shot_answer_faithfulness_scoring_togetherai(
             for chunk in chat_completion:
                 responses.append(chunk.choices[0].delta.content)
 
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
 
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_relevance_scoring_togetherai(
     system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of an answer given a document using few-shot examples with a specified model from TogetherAI.
     This function constructs a user prompt with optional few-shot examples and the current query, document, and answer.
@@ -885,7 +796,7 @@ def few_shot_answer_relevance_scoring_togetherai(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer relevance (1 for faithful, 0 for not faithful).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -936,40 +847,26 @@ def few_shot_answer_relevance_scoring_togetherai(
             for chunk in chat_completion:
                 responses.append(chunk.choices[0].delta.content)
 
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
             
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-            
-            if re.search(yes, final_response): 
-                if debug_mode:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
             
 def few_shot_context_relevance_scoring_claude(
     system_prompt: str, query: str, document: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of a query given a document using few-shot examples with a specified model from TogetherAI.
     This function constructs a user prompt with optional few-shot examples and the current query and document.
@@ -987,7 +884,7 @@ def few_shot_context_relevance_scoring_claude(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating context relevance (1 for relevant, 0 for not relevant).
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -1036,40 +933,26 @@ def few_shot_context_relevance_scoring_claude(
                 for text in stream.text_stream: 
                     responses.append(text)
 
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
 
             if debug_mode is True: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-            if re.search(yes, final_response): 
-                if debug_mode is True:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode is True:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_faithfulness_scoring_claude(
     system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the faithfulness of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -1088,7 +971,7 @@ def few_shot_answer_faithfulness_scoring_claude(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer faithfulness 1 if the answer is faithful, 0 otherwise.
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -1138,40 +1021,26 @@ def few_shot_answer_faithfulness_scoring_claude(
                 for text in stream.text_stream: 
                     responses.append(text)
 
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
 
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-            
-            if re.search(yes, final_response): 
-                if debug_mode is True:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode is True:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
 
 def few_shot_answer_relevance_scoring_claude(
     system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
     query_id: str, debug_mode: bool, request_delay: int, 
-    failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+    failed_extraction_count: Optional[Dict[str, int]] = None,
     few_shot_examples=None
-) -> int:
+) -> float:
     """
     Evaluates the relevance of an answer given a document and a query using few-shot examples.
     This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -1190,7 +1059,7 @@ def few_shot_answer_relevance_scoring_claude(
     few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
     Returns:
-    int: The label indicating answer relevance 1 if the answer is relevant, 0 otherwise.
+    float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
     Raises:
     Warning: If incorrect labels are detected in the few-shot examples.
@@ -1240,33 +1109,19 @@ def few_shot_answer_relevance_scoring_claude(
                 for text in stream.text_stream: 
                     responses.append(text)
 
-            final_response = " ".join(responses)
+            final_response = "".join(part for part in responses if part)
 
             if debug_mode: 
                 print(final_response)
 
-            yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-            no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-            
-            if re.search(yes, final_response): 
-                if debug_mode is True:
-                    print("Returned label 1")
-                return 1
-            elif re.search(no, final_response):
-                if debug_mode is True:
-                    print("Returned label 0")
-                return 0
-            else:
-                print("Didn't extract Yes or No!")
-                failed_extraction_count['failed'] += 1
-                return 0
+            return _parse_score(final_response, failed_extraction_count, debug_mode)
         except Exception as e:
             if attempt < 4:  # Only print the error message if not on the last attempt
                 print(f"Attempt {attempt + 1} failed with error: {e}")
                 time.sleep(60)  # Sleep for 60 seconds before retrying
             else:
                 print("All attempts failed. Last error was:", e)
-                return 0
+                return _missing_score(failed_extraction_count)
             
 # Define the no-op functions
 def no_op_function(*args, **kwargs):
@@ -1276,9 +1131,9 @@ if VLLM_AVAILABLE:
     def few_shot_context_relevance_scoring_vllm(
         system_prompt: str, query: str, document: str, model_choice: str, 
         query_id: str, debug_mode: bool, host_url: str, request_delay: int, 
-        failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+        failed_extraction_count: Optional[Dict[str, int]] = None,
         few_shot_examples=None
-    ) -> int:
+    ) -> float:
         """
         Evaluates the relevance of a query given a document using few-shot examples.
         This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -1298,7 +1153,7 @@ if VLLM_AVAILABLE:
         few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
         Returns:
-        int: The label indicating context relevance (1 for relevant, 0 for not relevant).
+        float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
         Raises:
         Warning: If incorrect labels are detected in the few-shot examples.
@@ -1352,35 +1207,21 @@ if VLLM_AVAILABLE:
                 if debug_mode: 
                     print(final_response)
 
-                yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-                no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-
-                if re.search(yes, final_response): 
-                    if debug_mode:
-                        print("Returned label 1")
-                    return 1
-                elif re.search(no, final_response):
-                    if debug_mode:
-                        print("Returned label 0")
-                    return 0
-                else:
-                    print("Didn't extract Yes or No!")
-                    failed_extraction_count['failed'] += 1
-                    return 0
+                return _parse_score(final_response, failed_extraction_count, debug_mode)
             except Exception as e:
                 if attempt < 4:  # Only print the error message if not on the last attempt
                     print(f"Attempt {attempt + 1} failed with error: {e}")
                     time.sleep(60)  # Sleep for 60 seconds before retrying
                 else:
                     print("All attempts failed. Last error was:", e)
-                    return 0
+                    return _missing_score(failed_extraction_count)
         
     def few_shot_answer_faithfulness_scoring_vllm(
         system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
         query_id: str, debug_mode: bool, host_url: str, request_delay: int, 
-        failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+        failed_extraction_count: Optional[Dict[str, int]] = None,
         few_shot_examples=None
-    ) -> int:
+    ) -> float:
         """
         Evaluates the faithfulness of an answer given a document and a query using few-shot examples.
         This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -1400,7 +1241,7 @@ if VLLM_AVAILABLE:
         few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
         Returns:
-        int: The label indicating answer faithfulness 1 if the answer is faithful, 0 otherwise.
+        float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
         Raises:
         Warning: If incorrect labels are detected in the few-shot examples.
@@ -1455,35 +1296,21 @@ if VLLM_AVAILABLE:
                 if debug_mode: 
                     print(final_response)
 
-                yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-                no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-                
-                if re.search(yes, final_response): 
-                    if debug_mode:
-                        print("Returned label 1")
-                    return 1
-                elif re.search(no, final_response):
-                    if debug_mode:
-                        print("Returned label 0")
-                    return 0
-                else:
-                    print("Didn't extract Yes or No!")
-                    failed_extraction_count['failed'] += 1
-                    return 0
+                return _parse_score(final_response, failed_extraction_count, debug_mode)
             except Exception as e:
                 if attempt < 4:  # Only print the error message if not on the last attempt
                     print(f"Attempt {attempt + 1} failed with error: {e}")
                     time.sleep(60)  # Sleep for 60 seconds before retrying
                 else:
                     print("All attempts failed. Last error was:", e)
-                    return 0
+                    return _missing_score(failed_extraction_count)
             
     def few_shot_answer_relevance_scoring_vllm(
         system_prompt: str, query: str, document: str, answer: str, model_choice: str, 
         query_id: str, debug_mode: bool, host_url: str, request_delay: int, 
-        failed_extraction_count: Dict[str,int] = {'failed': 0}, 
+        failed_extraction_count: Optional[Dict[str, int]] = None,
         few_shot_examples=None
-    ) -> int:
+    ) -> float:
         """
         Evaluates the relevance of an answer given a document and a query using few-shot examples.
         This function constructs a user prompt with few-shot examples (if provided) and the current query,
@@ -1503,7 +1330,7 @@ if VLLM_AVAILABLE:
         few_shot_examples (DataFrame, optional): A DataFrame containing few-shot examples.
 
         Returns:
-        int: The label indicating answer relevance 1 if the answer is relevant, 0 otherwise.
+        float: 1 for Yes, 0 for No, or NaN if no unambiguous verdict was obtained.
 
         Raises:
         Warning: If incorrect labels are detected in the few-shot examples.
@@ -1558,28 +1385,14 @@ if VLLM_AVAILABLE:
                 if debug_mode is True: 
                     print(final_response)
 
-                yes = r"\[\s*\[?\s*Yes\s*\]?\s*\]"
-                no = r"\[\s*\[?\s*No\s*\]?\s*\]"
-                
-                if re.search(yes, final_response): 
-                    if debug_mode is True:
-                        print("Returned label 1")
-                    return 1
-                elif re.search(no, final_response):
-                    if debug_mode is True:
-                        print("Returned label 0")
-                    return 0
-                else:
-                    print("Didn't extract Yes or No!")
-                    failed_extraction_count['failed'] += 1
-                    return 0
+                return _parse_score(final_response, failed_extraction_count, debug_mode)
             except Exception as e:
                 if attempt < 4:  # Only print the error message if not on the last attempt
                     print(f"Attempt {attempt + 1} failed with error: {e}")
                     time.sleep(60)  # Sleep for 60 seconds before retrying
                 else:
                     print("All attempts failed. Last error was:", e)
-                    return 0
+                    return _missing_score(failed_extraction_count)
 else:
     # Override the functions with the no-op function if vLLM is not available
     few_shot_context_relevance_scoring_vllm = no_op_function

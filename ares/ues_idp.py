@@ -18,7 +18,6 @@ from ares.RAG_Automatic_Evaluation.Evaluation_Functions import few_shot_answer_r
 from ares.RAG_Automatic_Evaluation.Evaluation_Functions import few_shot_context_relevance_scoring_vllm
 from ares.RAG_Automatic_Evaluation.Evaluation_Functions import few_shot_answer_faithfulness_scoring_vllm
 from ares.RAG_Automatic_Evaluation.Evaluation_Functions import few_shot_answer_relevance_scoring_vllm
-failed_extraction_count = {'failed': 0}
 
 if 'ipykernel' in sys.modules:
     # We are in a Jupyter notebook or similar (uses IPython kernel)
@@ -127,7 +126,8 @@ def score_row(row: pd.Series,
               request_delay: int, 
               vllm: bool,
               azure_openai_config: dict,
-              host_url: str) -> tuple:
+              host_url: str,
+              failed_extraction_count=None) -> tuple:
     """
     Scores a row based on context relevance, answer relevance, and answer faithfulness.
 
@@ -156,8 +156,8 @@ def score_row(row: pd.Series,
         context_score = few_shot_context_relevance_scoring_azure(
                 context_relevance_system_prompt, query, document, azure_openai_config, query_id, debug_mode, request_delay, failed_extraction_count, in_domain_prompts_dataset)
         
-        if context_score == 0:
-            return 0, 0, 0
+        if pd.isna(context_score) or context_score == 0:
+            return context_score, context_score, context_score
         else:
             answer_relevance_score = few_shot_answer_relevance_scoring_azure(
                 answer_relevance_system_prompt, query, document, answer, azure_openai_config, query_id, debug_mode, request_delay, failed_extraction_count, in_domain_prompts_dataset)
@@ -167,8 +167,8 @@ def score_row(row: pd.Series,
         context_score = few_shot_context_relevance_scoring_vllm(
             context_relevance_system_prompt, query, document, model_choice, query_id, debug_mode, host_url, request_delay, failed_extraction_count, in_domain_prompts_dataset)
         
-        if context_score == 0:
-            return 0, 0, 0
+        if pd.isna(context_score) or context_score == 0:
+            return context_score, context_score, context_score
         else:
             answer_relevance_score = few_shot_answer_relevance_scoring_vllm(
                 answer_relevance_system_prompt, query, document, answer, model_choice, query_id, debug_mode, host_url, request_delay, failed_extraction_count, in_domain_prompts_dataset)
@@ -185,8 +185,8 @@ def score_row(row: pd.Series,
             context_score = few_shot_context_relevance_scoring_togetherai(
                 context_relevance_system_prompt, query, document, model_choice, query_id, debug_mode, request_delay, failed_extraction_count, in_domain_prompts_dataset)
         
-        if context_score == 0:
-            return 0, 0, 0
+        if pd.isna(context_score) or context_score == 0:
+            return context_score, context_score, context_score
         else:
             if "gpt" in model_choice:
                 answer_relevance_score = few_shot_answer_relevance_scoring(
@@ -218,7 +218,8 @@ def evaluate_documents(
     vllm: bool, 
     azure_openai_config: dict,
     host_url: str, 
-    documents: int
+    documents: int,
+    failed_extraction_count=None
 ) -> tuple[list[float], list[float], list[float]]:
     """
     Evaluates a subset of documents for context relevance, answer relevance, and answer faithfulness.
@@ -247,7 +248,7 @@ def evaluate_documents(
     with tqdm(total=documents, desc=f"Evaluating large subset with {model_choice}") as pbar:
         for index, row in unlabeled_evaluation_set[:documents].iterrows():
             context_score, answer_relevance_score, answer_faithfulness_score = score_row(
-                row, in_domain_prompts_dataset, context_relevance_system_prompt, answer_relevance_system_prompt, answer_faithfulness_system_prompt, model_choice, "Query", debug_mode, request_delay, vllm, azure_openai_config, host_url)
+                row, in_domain_prompts_dataset, context_relevance_system_prompt, answer_relevance_system_prompt, answer_faithfulness_system_prompt, model_choice, "Query", debug_mode, request_delay, vllm, azure_openai_config, host_url, failed_extraction_count)
             
             context_relevance_scores.append(context_score)
             answer_relevance_scores.append(answer_relevance_score)
@@ -297,11 +298,13 @@ def ues_idp_config(
         vllm, host_url, in_domain_prompts_dataset, unlabeled_evaluation_set, documents
     )
 
-    # Evaluate the documents and get the scores
+    # Count only failures in this evaluation.
+    failed_extraction_count = {"failed": 0}
     context_relevance_scores, answer_relevance_scores, answer_faithfulness_scores = evaluate_documents(
         unlabeled_evaluation_set, in_domain_prompts_dataset, context_relevance_system_prompt, 
         answer_relevance_system_prompt, answer_faithfulness_system_prompt, model_choice, 
-        debug_mode, request_delay, vllm, azure_openai_config, host_url, documents
+        debug_mode, request_delay, vllm, azure_openai_config, host_url, documents,
+        failed_extraction_count
     )
 
     # Create a DataFrame to store the results
@@ -321,7 +324,7 @@ def ues_idp_config(
     # Print the number of failed extractions
     print("Number of times did not extract Yes or No:", failed_extraction_count['failed'])
 
-    # Return the mean scores rounded to three decimal places
+    # Each mean skips missing verdicts independently and stays NaN if all are missing.
     return {
         "Context Relevance Scores": round(valid_results_df['Context_Relevance_Score'].mean(), 3),
         "Answer Faithfulness Scores": round(valid_results_df['Answer_Faithfulness_Score'].mean(), 3),
