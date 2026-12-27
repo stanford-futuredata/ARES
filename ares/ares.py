@@ -1,6 +1,5 @@
 # ares.py
 
-from .synthetic_generator import synthetic_generator_config
 from .binary_classifier import binary_classifer_config
 from .rag_scoring import rag_scoring_config
 from .ues_idp import ues_idp_config
@@ -19,6 +18,8 @@ class ARES:
     
     # A placeholder object used to denote default values in the configuration specification
     REQUIRED_BUT_HAS_DEFAULT = object()
+    # None in config_spec already marks a required field.
+    OPTIONAL_NONE = object()
 
     # Configuration specification dictionary defining the parameters for each component
     config_spec = {
@@ -29,12 +30,12 @@ class ARES:
             "answer_relevance_system_prompt": (str, answer_relevance_system_prompt),  # Optional with default
             "answer_faithfulness_system_prompt": (str, answer_faithfulness_system_prompt),  # Optional with default
             "debug_mode": (bool, False),  # Optional with default
-            "documents": (int, "None"),  # Optional with default
+            "documents": (int, OPTIONAL_NONE),  # Optional with default
             "model_choice": (str, "gpt-3.5-turbo-1106"),  # Optional with default
             "request_delay": (int, 0),  # Optional with default
             "vllm": (bool, False),  # Optional with default
-            "azure_openai_config": (dict, "None"),  # Optional with default
-            "host_url": (str, "None")  # Optional with default
+            "azure_openai_config": (dict, OPTIONAL_NONE),  # Optional with default
+            "host_url": (str, OPTIONAL_NONE)  # Optional with default
         },
 
         "synthetic_query_generator": {
@@ -216,7 +217,9 @@ class ARES:
         prepared_config = {}
         for param, config in component.items():
             expected_type, default, default_value = config if len(config) == 3 else (*config, None)
-            if param in user_config:
+            if default is self.OPTIONAL_NONE and user_config.get(param) is None:
+                prepared_config[param] = None
+            elif param in user_config:
                 value = user_config[param]
                 if not isinstance(value, expected_type):
                     raise TypeError(f"Parameter '{param}' for {component_name} is expected to be of type {expected_type.__name__}, received {type(value).__name__} instead.")

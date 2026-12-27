@@ -47,9 +47,10 @@ def validate_inputs(vllm: bool, host_url: str, in_domain_prompts_dataset: str, u
     """
 
     # Validate vLLM and host_url relationship
-    if vllm and host_url == "None":
+    has_host = bool(host_url) and host_url != "None"
+    if vllm and not has_host:
         raise ValueError("host_url must be provided if vllm is True.")
-    elif not vllm and host_url != "None":
+    elif not vllm and has_host:
         raise ValueError("vLLM must be set to True if host_url is provided")
 
     # Load in-domain prompts dataset if provided
@@ -76,7 +77,7 @@ def validate_inputs(vllm: bool, host_url: str, in_domain_prompts_dataset: str, u
         exit()
 
     # Set documents to the length of the unlabeled evaluation set if documents is 0
-    if documents == 0 or documents == "None":
+    if documents in (None, 0, "None"):
         documents = len(unlabeled_evaluation_set)
 
     # Validate documents size
